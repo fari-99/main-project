@@ -46,5 +46,7 @@ RUN chmod +x /go/_tools/build.sh
 
 # Add file watcher and swagger generator
 RUN go install github.com/cespare/reflex@latest
+# swag: generates swagger specs before each build (see scripts/build.sh)
+RUN go install github.com/swaggo/swag/cmd/swag@v1.16.4
 
 CMD ["reflex","-c","/go/_tools/reflex.conf"]

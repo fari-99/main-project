@@ -33,5 +33,12 @@ fi
 # go to workdir
 cd $GOPATH/src/$APP_NAME
 
+# generate swagger 2.0 + openapi 3.0 specs if the app has a `swagger` make target.
+# failure is non-fatal so a bad annotation never blocks the server from starting.
+if [ -f Makefile ] && grep -q '^swagger:' Makefile && command -v swag >/dev/null 2>&1; then
+	echo "[build.sh: Generating API specs for $APP_NAME]"
+	make swagger || echo "[build.sh: WARNING swagger generation failed, continuing]"
+fi
+
 # run application
 go build cmd/servers/main/main.go && ./main
