@@ -44,6 +44,127 @@ Other things to know: a user's roles are fixed at login (re-login after changing
 
 The seed command, the full list of gated and ungated routes and the known issues are documented in [workspace/go-api/README.md](workspace/go-api/README.md#️-rbac--permissions).
 
+# API Firewall (go-api)
+
+The `api-firewall` container ([wallarm/api-firewall](https://github.com/wallarm/api-firewall)) is a reverse proxy in front of go-api. Call `http://localhost:${GOAPI_FIREWALL_PORT}` instead of `${GO_API_PORT}` to go through it. Blocked requests get `403`.
+
+It does two kinds of checks:
+
+1. **OpenAPI validation**: requests must match `workspace/go-api/docs/swagger/openapi.json`. Unknown paths, wrong methods, wrong field types and a missing `Authorization` header on protected routes are blocked. go-api regenerates the spec on every rebuild and the firewall re-reads it every 10s, so no restart is needed.
+2. **ModSecurity rules**: custom rules in `servers/api-firewall/`, currently a leaked-token denylist.
+
+Settings live in the `api-firewall` service in `docker-compose.yml`. Request validation can be switched to `LOG_ONLY` or `DISABLE` with `APIFW_REQUEST_VALIDATION` in `.env`. Check what was blocked and why with `docker logs projects-api-firewall`.
+
+## ModSecurity (leaked-token denylist)
+
+The firewall runs [Coraza](https://github.com/corazawaf/coraza), a ModSecurity-compatible engine, with only our own rules (no OWASP CRS).
+
+```
+servers/api-firewall/
+├── modsec.conf               # base config: SecRuleEngine On, no body buffering
+├── rules/
+│   └── tokens-denylist.conf  # every *.conf here is loaded
+└── tokens-denylist.txt       # leaked tokens, one per line
+```
+
+The denylist rule checks every place go-api accepts a token:
+
+- `Authorization` header
+- `access_token` cookie
+- `refresh_token` cookie
+- `?token=` query param (WebSocket upload)
+
+### Block a leaked token
+
+1. Add the full raw token to `servers/api-firewall/tokens-denylist.txt` on its own line. The `Bearer ` prefix is not needed.
+2. Restart the firewall: `docker restart projects-api-firewall`. Rules and lists are only read at startup.
+3. Confirm: a request with that token returns `403`, and the logs show `Denylisted token`.
+
+Remove a token once it has expired, then restart again.
+
+### Check another cookie, header or query param
+
+Add it to the variable list in `servers/api-firewall/rules/tokens-denylist.conf`, then restart:
+
+```
+SecRule REQUEST_HEADERS:Authorization|REQUEST_COOKIES:access_token|REQUEST_COOKIES:refresh_token|ARGS_GET:token|REQUEST_HEADERS:X-API-Key \
+```
+
+### Add a new rule
+
+Create another `*.conf` file in `servers/api-firewall/rules/` and restart. Every rule needs a unique `id:`. The token rule uses `10001`, so pick new ids from `10002` up. If a rule needs to read request bodies, set `SecRequestBodyAccess On` in `modsec.conf`.
+
+### Things to know
+
+- **Restart after every change.** Rules and `tokens-denylist.txt` are not hot-reloaded, unlike the OpenAPI spec.
+- **Matching is substring and case-insensitive** (`@pmFromFile`). Only put full tokens in the file, because a short string would block every request that contains it.
+- **Tokens in `?token=` show up in the logs** as part of the blocked URL.
+- **This is for emergencies.** It blocks known leaked tokens at the edge until they expire. It is not a replacement for revoking sessions in go-api.
+
+# Go CLI (go-api task commands)
+
+go-api's background commands (`cmd/tasks/commands.go <command>`, e.g. `handler-file-management-event`) run from their own image, `servers/go-cli-global`, not from `go-global`. It includes ffmpeg for media transcoding.
+
+```
+servers/go-cli-global/
+├── Dockerfile                  # targets: dev (supervisord) and prod (one command per container)
+├── Dockerfile.dockerignore     # keeps .env, storages and .git out of the prod image
+├── scripts/
+│   ├── entrypoint.sh           # dev: export env, first build, start supervisord
+│   └── rebuild.sh              # dev: build the binary, restart the running programs
+└── supervisor/
+    ├── supervisord.conf        # includes the watcher (rebuild on .go change)
+    └── conf.d/                 # one [program:x] per command, mounted into the container
+```
+
+## Development: one container, supervisord
+
+The `go-cli` service in `docker-compose.yml` runs every program in `supervisor/conf.d/`. `handler-file-management-event` starts automatically. The notification consumers have `autostart=false`.
+
+The supervisor web UI is at `http://localhost:9001` (`SUPERVISOR_PORT`). Log in with `SUPERVISOR_WEB_USER` / `SUPERVISOR_WEB_PASSWORD` from `.env` (default `admin` / `admin`). From there you can start, stop and restart programs, and tail each program's log.
+
+The same actions from the terminal:
+
+```bash
+docker exec projects-go-cli supervisorctl status
+docker exec projects-go-cli supervisorctl start handler-notifications-event
+docker logs -f projects-go-cli          # every program logs here
+```
+
+Each program logs to `/var/log/go-cli/<program>.log` inside the container (10MB, 3 backups). The `docker-logs` program forwards those files to `docker logs`, with a `==> <program>.log <==` line whenever the output switches to another program.
+
+When a `.go` file changes, the binary is rebuilt and every running program is restarted. Stopped programs stay stopped. If the build fails, the programs keep running the previous binary.
+
+To add a command, add a `[program:<command>]` block to a file in `conf.d/` (copy one from `file-management.conf`), then run `docker exec projects-go-cli supervisorctl update`. It shows up in the web UI right away. Its output reaches `docker logs` only after `supervisorctl restart docker-logs`. You only need to restart the container after changing `.env` or `global.env`.
+
+## Production: one command per container
+
+The `prod` target compiles `cmd/tasks/commands.go` into a small Debian image whose entrypoint is that binary, so the command goes in as the container's CMD. The build context is the app repo:
+
+```bash
+docker build -f servers/go-cli-global/Dockerfile --target prod -t go-cli workspace/go-api
+docker run --env-file prod.env go-cli handler-file-management-event
+```
+
+Each command gets its own service, all using the same image:
+
+```yaml
+go-cli-file-management:
+  image: go-cli
+  command: ["handler-file-management-event"]
+  env_file: ./prod.env
+  restart: unless-stopped
+  volumes:
+    - ./storages:/app/storages   # the file worker needs the same storage as go-api
+go-cli-notifications:
+  image: go-cli
+  command: ["handler-notifications-event"]
+  env_file: ./prod.env
+  restart: unless-stopped
+```
+
+Config comes from the container env only. The image contains no `.env` file.
+
 # Debugging Golang Service
 
 Debugging golang is important, because we have many services using golang right now, so we need a fast way to debug it.

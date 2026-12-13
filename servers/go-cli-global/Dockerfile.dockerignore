@@ -1,0 +1,13 @@
+# Applies to every build of this Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+# For the prod target the context is the app repo: keep secrets, uploads and local
+# binaries out of the image. Do not ignore scripts/ or supervisor/, the dev target needs them.
+.git
+.env
+.env.*
+!.env.example
+storages
+docs/swagger
+main
+commands
+go-cli
+*.log
