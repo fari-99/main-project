@@ -60,9 +60,11 @@ services:
     volumes:
       - ./workspace/${GO_API_NAME}:/go/src/${GO_API_NAME}
       - ./servers/go-global/scripts:/scripts
-      - ./global.env:/env_files/global.env
-      - ./.env:/env_files/app.env
-      - ./storages:/go/src/${GO_API_NAME}/storages
+      - ./global.env:/env_files/global.env:ro
+      - ./.env:/env_files/app.env:ro
+      # uploads live outside the source tree (LOCAL_STORAGE_PATH=/data/storages): the file watcher,
+      # swag and `go ... ./...` must never see user-uploaded files
+      - ./storages:/data/storages
     working_dir: /go/src/${GO_API_NAME}
     ports:
       - "${GO_API_PORT}:${GO_API_PORT}"
@@ -73,7 +75,7 @@ services:
   # dev only: one container runs every program in servers/go-cli-global/supervisor/conf.d
   # (file-management worker on by default, notification consumers off). Code changes rebuild
   # the binary and restart the running programs automatically.
-  # same storages mount as go-api: the file worker reads uploads and writes converted media next to them.
+  # same storages mount as go-api (/data/storages): the file worker reads uploads and writes converted media next to them.
   #   web UI : http://localhost:${SUPERVISOR_PORT} (start/stop/restart, tail logs)
   #   status : docker exec ${PROJECT_NAME}-go-cli supervisorctl status
   #   start  : docker exec ${PROJECT_NAME}-go-cli supervisorctl start handler-notifications-event
@@ -96,9 +98,9 @@ services:
     volumes:
       - ./workspace/${GO_API_NAME}:/go/src/${GO_API_NAME}
       - ./servers/go-cli-global/supervisor/conf.d:/etc/supervisor/conf.d
-      - ./global.env:/env_files/global.env
-      - ./.env:/env_files/app.env
-      - ./storages:/go/src/${GO_API_NAME}/storages
+      - ./global.env:/env_files/global.env:ro
+      - ./.env:/env_files/app.env:ro
+      - ./storages:/data/storages
     working_dir: /go/src/${GO_API_NAME}
     depends_on:
       - db-web
@@ -248,7 +250,8 @@ services:
         soft: -1
         hard: -1
     volumes:
-      - ./storages:/usr/share/elasticsearch/data
+      # own folder: never share the uploads folder with another service
+      - ./elasticsearch-data:/usr/share/elasticsearch/data
     ports:
       - "${ELASTICSEARCH_API_HTTP_PORT}:9200"
     healthcheck:
@@ -292,7 +295,8 @@ services:
     image: atmoz/sftp
     volumes: 
       - ./servers/ftp/users.conf:/etc/sftp/users.conf:ro
-      - ./storages:/home/ftp
+      # own folder: sftp users must not reach the API's uploads
+      - ./sftp-data:/home/ftp
     ports: 
       - "${FTP_PORT}:22"
 

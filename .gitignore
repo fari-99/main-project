@@ -13,6 +13,8 @@
 /pkg/
 /bin/
 /postgres-data
+/elasticsearch-data/
+/sftp-data/
 
 # files
 global.env

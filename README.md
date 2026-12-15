@@ -155,7 +155,7 @@ go-cli-file-management:
   env_file: ./prod.env
   restart: unless-stopped
   volumes:
-    - ./storages:/app/storages   # the file worker needs the same storage as go-api
+    - ./storages:/data/storages  # same storage as go-api; set LOCAL_STORAGE_PATH=/data/storages in prod.env
 go-cli-notifications:
   image: go-cli
   command: ["handler-notifications-event"]
@@ -164,6 +164,21 @@ go-cli-notifications:
 ```
 
 Config comes from the container env only. The image contains no `.env` file.
+
+# Upload storage
+
+User uploads from go-api live in `./storages`, mounted at `/data/storages` in `go-api` and `go-cli` (`LOCAL_STORAGE_PATH=/data/storages`). That path is outside the source tree on purpose: the go-api file watcher and `swag` must never see uploaded files, and the watcher also ignores `storages/` (`servers/go-global/scripts/reflex*.conf`).
+
+No other service shares that folder. Elasticsearch keeps its data in `./elasticsearch-data` and sftp uses `./sftp-data`. Both folders are git-ignored. The upload rules themselves (allowed types, limits) are in the go-api README (`workspace/go-api/README.md`, "File Uploads").
+
+## Upload storage security TODO
+
+- [ ] **Rebuild the go-api image** after pulling these changes: `docker compose build go-api`, then `docker compose up -d go-api go-cli`. `reflex.conf` is copied into the image with `ADD`, so the `storages/` exclude only takes effect after a rebuild.
+- [ ] **ClamAV container.** Add a `clamav/clamav` service (about 1 GB, and the signatures take a minute to load) for the go-api scan hook. See the go-api README.
+- [ ] **Sandbox the ffmpeg worker** (`go-cli`). Run it as a non-root user (add `USER` to the `prod` target). Set `mem_limit`/`pids_limit`, use `read_only: true` with a tmpfs, mount storage read-only for input, and allow no network beyond RabbitMQ and the DB. ffmpeg parses untrusted uploads, and today a parser exploit would get root with access to every upload and the `.env` secrets.
+- [ ] **Memory limits** for `go-api` and `go-cli` (`mem_limit`), so one runaway process can't take down the host. Leave room for `go build` in dev.
+- [ ] **Don't publish the go-api port outside dev.** `${GO_API_PORT}` is mapped on all interfaces, which bypasses nginx and the API firewall's ModSecurity rules. It's unchanged for now because the nginx template proxies via a hostname that may resolve to the host.
+- [ ] **Ransomware resilience.** In production use `STORAGE_DRIVER=s3` with bucket versioning and Object Lock, plus scheduled backups of local storage and the database.
 
 # Debugging Golang Service
 
