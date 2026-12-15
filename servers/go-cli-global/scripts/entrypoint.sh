@@ -21,7 +21,7 @@ fi
 
 # one log file per program, created up front so the docker-logs forwarder (tail -F
 # with a glob) also follows programs that are not started yet (autostart=false)
-mkdir -p /var/log/go-cli
+mkdir -p /var/log/go-cli /var/log/supervisor
 for name in watcher $(grep -ho '^\[program:[^]]*' /etc/supervisor/conf.d/*.conf 2>/dev/null | cut -d: -f2); do
 	touch "/var/log/go-cli/$name.log"
 done
